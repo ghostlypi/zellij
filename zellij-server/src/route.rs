@@ -3089,6 +3089,15 @@ pub(crate) fn route_thread_main(
                                 .unwrap()
                                 .set_last_active_client(client_id);
 
+                            if let Some(mode) = crate::output_mode::requested_by(&key) {
+                                if let Some(s) = session_data.read().unwrap().as_ref() {
+                                    let _ = s.senders.send_to_screen(
+                                        ScreenInstruction::SetOutputMode(client_id, mode),
+                                    );
+                                }
+                                return Ok(should_break);
+                            }
+
                             // The read guard ends as a temporary in this expression so
                             // `route_action` runs without holding `session_data.read()` —
                             // see the doc comment on `route_action` for why this matters.

@@ -21870,3 +21870,76 @@ fn scrollback_dumps_are_named_after_the_session() {
         "zellij-scrollback-0123456789ab.dump"
     );
 }
+
+mod output_modes {
+    use super::*;
+    use crate::output_mode::{held, OutputMode, MAX_HELD_BYTES};
+
+    fn top_line(tab: &Tab) -> usize {
+        let pane = tab.get_pane_with_id(PaneId::Terminal(1)).unwrap();
+        let text = pane.dump_screen(false, None);
+        let first = text.lines().next().unwrap().trim().to_string();
+        first.parse().unwrap_or_else(|_| panic!("not a number: {first:?}"))
+    }
+
+    fn scrolled(tab: &Tab) -> bool {
+        tab.get_pane_with_id(PaneId::Terminal(1)).unwrap().is_scrolled()
+    }
+
+    // one test, since panes with the same id share the hold
+    #[test]
+    fn log_mode_keeps_the_place_and_loses_nothing() {
+        const LINES: usize = 80_000; // several times the scrollback
+        let mut tab = create_new_tab(Size { cols: 80, rows: 20 }, false);
+        let text: String = (0..LINES).map(|i| format!("{i}\r\n")).collect();
+        let mut chunks = text.as_bytes().chunks(4001).map(|c| c.to_vec()).peekable();
+        for _ in 0..3 {
+            tab.handle_pty_bytes(1, chunks.next().unwrap()).unwrap();
+        }
+        tab.set_active_output_mode(1, Some(OutputMode::Log));
+        for _ in 0..5 {
+            tab.scroll_active_terminal_up(1);
+        }
+        let start = top_line(&tab);
+        // like the reader of the pty: stops when asked to
+        let feed = |tab: &mut Tab, chunks: &mut dyn Iterator<Item = Vec<u8>>| {
+            while held(1).is_none() {
+                let Some(chunk) = chunks.next() else { break };
+                tab.handle_pty_bytes(1, chunk).unwrap();
+            }
+        };
+        feed(&mut tab, &mut chunks);
+        assert!(held(1).is_some() && MAX_HELD_BYTES < text.len());
+        assert_eq!(top_line(&tab), start, "the text moved");
+
+        let mut at = start;
+        while scrolled(&tab) {
+            tab.scroll_active_terminal_down(1).unwrap();
+            let now = top_line(&tab);
+            assert!(now == at + 1 || now == at, "{at} -> {now}");
+            at = now;
+            feed(&mut tab, &mut chunks);
+        }
+        assert!(chunks.peek().is_none());
+        assert!(at > LINES - 20, "ended at {at}");
+        assert!(held(1).is_none());
+
+        // Going to the end takes everything in at once and lets the program carry on.
+        for _ in 0..5 {
+            tab.scroll_active_terminal_up(1);
+        }
+        let mut more = std::iter::repeat(b"7\r\n".repeat(1000)).take(500);
+        feed(&mut tab, &mut more);
+        assert!(held(1).is_some());
+        tab.scroll_active_terminal_to_bottom(1).unwrap();
+        assert!(held(1).is_none() && !scrolled(&tab));
+        assert_eq!(top_line(&tab), 7);
+
+        // So does leaving log mode.
+        tab.scroll_active_terminal_up(1);
+        feed(&mut tab, &mut more);
+        assert!(held(1).is_some());
+        tab.set_active_output_mode(1, None);
+        assert!(held(1).is_none());
+    }
+}

@@ -185,7 +185,7 @@ static UPDATE_AND_REPORT_CWDS_INTERVAL_MS: u64 = 1000;
 static DEFAULT_SERIALIZATION_INTERVAL: u64 = 60000;
 const SESSION_SUGGESTIONS_EXIT_WAIT: Duration = Duration::from_secs(3);
 pub const RENDER_QUIET_PERIOD: Duration = Duration::from_millis(4);
-pub const RENDER_MAX_DELAY: Duration = Duration::from_millis(10);
+pub const RENDER_MAX_DELAY: Duration = Duration::from_millis(6);
 
 static IMMEDIATE_RENDER_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 

@@ -53,6 +53,15 @@ impl TerminalBytes {
         let mut err_ctx = get_current_ctx();
         err_ctx.add_call(ContextType::AsyncTask);
         loop {
+            while let Some(released) = crate::output_mode::held(self.terminal_id) {
+                let _ = tokio::time::timeout(crate::output_mode::RECHECK, released.notified()).await;
+                if crate::output_mode::held(self.terminal_id).is_some() {
+                    // no bytes, just a nudge to decide again
+                    self.async_send_to_screen(ScreenInstruction::PtyBytes(self.terminal_id, vec![]))
+                        .await
+                        .with_context(err_context)?;
+                }
+            }
             match self.async_reader.read_chunk(READ_BUFFER_SIZE).await {
                 Ok(bytes) if bytes.is_empty() => break,
                 Err(err) => {

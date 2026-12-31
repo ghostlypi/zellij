@@ -2807,7 +2807,7 @@ impl MouseHandler {
                 pane.scroll_down(lines, client_id);
                 if !pane.is_scrolled() {
                     if let PaneId::Terminal(pid) = pane.pid() {
-                        tab.process_pending_vte_events(pid)
+                        tab.catch_up(pid)
                             .with_context(err_context)?;
                     }
                 }

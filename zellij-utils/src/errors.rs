@@ -229,6 +229,7 @@ pub enum ScreenContext {
     VerticalSplit,
     WriteCharacter,
     KeyToPopup,
+    SetOutputMode,
     ResizeIncreaseAll,
     ResizeIncreaseLeft,
     ResizeIncreaseDown,

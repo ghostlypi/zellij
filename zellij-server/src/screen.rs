@@ -37,6 +37,7 @@ use std::str;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::output_mode::OutputMode;
 use crate::route::NotificationEnd;
 use crate::SharedKeybinds;
 
@@ -370,6 +371,7 @@ pub struct TabOverrideResult {
 #[derive(Debug, Clone)]
 pub enum ScreenInstruction {
     PtyBytes(u32, VteBytes),
+    SetOutputMode(ClientId, Option<OutputMode>), // None for the next one
     PluginBytes(Vec<PluginRenderAsset>),
     Render,
     RenderToClients,
@@ -1264,6 +1266,7 @@ impl From<&ScreenInstruction> for ScreenContext {
     fn from(screen_instruction: &ScreenInstruction) -> Self {
         match *screen_instruction {
             ScreenInstruction::PtyBytes(..) => ScreenContext::HandlePtyBytes,
+            ScreenInstruction::SetOutputMode(..) => ScreenContext::SetOutputMode,
             ScreenInstruction::PluginBytes(..) => ScreenContext::PluginBytes,
             ScreenInstruction::Render => ScreenContext::Render,
             ScreenInstruction::RenderToClients => ScreenContext::RenderToClients,
@@ -11558,6 +11561,11 @@ pub(crate) fn screen_thread_main(
                             completion,
                         ));
                 }
+            },
+            ScreenInstruction::SetOutputMode(client_id, mode) => {
+                active_tab!(screen, client_id, |tab: &mut Tab| tab
+                    .set_active_output_mode(client_id, mode));
+                screen.render(None)?;
             },
             ScreenInstruction::WriteCharacter(
                 key_with_modifier,

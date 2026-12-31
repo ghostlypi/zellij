@@ -1,3 +1,4 @@
+use crate::output_mode::{OutputMode, JUMP_MAX_DELAY, JUMP_QUIET};
 use crate::output::{CharacterChunk, KittyImageChunk, SixelImageChunk};
 use crate::panes::kitty_graphics::{
     InterceptorResult, KittyApcInterceptor, KittyHostSupport, KittyImageStore,
@@ -131,6 +132,10 @@ type IsFirstRun = bool;
 #[allow(clippy::too_many_arguments)]
 pub struct TerminalPane {
     pub grid: Grid,
+    output_mode: OutputMode,
+    bytes_since_render: usize,
+    last_output_at: Instant,
+    last_render_at: Instant,
     program_resized_at: Option<Instant>,
     pub pid: u32,
     pub selectable: bool,
@@ -234,6 +239,8 @@ impl Pane for TerminalPane {
     }
     fn handle_pty_bytes(&mut self, bytes: VteBytes) {
         self.set_should_render(true);
+        self.bytes_since_render += bytes.len();
+        self.last_output_at = Instant::now();
         self.grid.forget_cursor_pulled_back_by_reflow();
         let bytes = if std::mem::take(&mut self.held_escape) {
             let mut joined = Vec::with_capacity(bytes.len() + 1);
@@ -360,11 +367,22 @@ impl Pane for TerminalPane {
             .map(|(x, y, is_visible)| (x + left, y + top, is_visible))
     }
     fn is_mid_frame(&self) -> bool {
-        self.grid.is_mid_frame()
+        self.grid.is_mid_frame() || self.jump_deadline().is_some()
+    }
+    fn output_mode(&self) -> OutputMode {
+        self.output_mode
+    }
+    fn set_output_mode(&mut self, mode: OutputMode) {
+        self.output_mode = mode;
+        self.set_should_render(true);
+    }
+    fn rows_scrolled_out(&self) -> usize {
+        self.grid.rows_scrolled_out
     }
     fn synchronized_render_deadline(&self) -> Option<std::time::Instant> {
         if self.should_render() && self.get_content_rows() > 0 && self.get_content_columns() > 0 {
-            self.grid.synchronized_render_deadline()
+            self.jump_deadline()
+                .or_else(|| self.grid.synchronized_render_deadline())
         } else {
             None
         }
@@ -579,10 +597,15 @@ impl Pane for TerminalPane {
             if rows < 1 || columns < 1 {
                 return Ok(None);
             }
+            if self.jump_deadline().is_some() {
+                return Ok(None);
+            }
             let full_redraw = self.grid.will_render_all_lines();
             match self.grid.render(content_x, content_y, &self.style) {
                 Ok(rendered_assets) => {
                     if rendered_assets.is_some() {
+                        self.bytes_since_render = 0;
+                        self.last_render_at = Instant::now();
                         self.set_should_render(false);
                     }
                     if self.mirror_pinned_size.is_some() {
@@ -646,7 +669,10 @@ impl Pane for TerminalPane {
             }
             format!("SEARCHING: {}{}", self.search_term, modifier_text)
         } else {
-            self.current_title()
+            match self.output_mode.label() {
+                Some(label) => format!("{} {}", self.current_title(), label),
+                None => self.current_title(),
+            }
         };
         let frame_params_blank_title = frame_params.blank_title;
         let pane_title = if frame_params.blank_title {
@@ -758,7 +784,10 @@ impl Pane for TerminalPane {
         } else {
             &self.pane_name
         };
-        make_terminal_title(pane_title)
+        match self.output_mode.label() {
+            Some(label) => make_terminal_title(format!("{pane_title} {label}").trim_start()),
+            None => make_terminal_title(pane_title),
+        }
     }
     fn update_name(&mut self, name: &str) {
         match name {
@@ -1604,6 +1633,20 @@ impl Pane for TerminalPane {
 }
 
 impl TerminalPane {
+    /// In jump mode, when to draw a dump that is still going on.
+    fn jump_deadline(&self) -> Option<Instant> {
+        let screenful = self.get_content_rows() * self.get_content_columns();
+        if self.output_mode != OutputMode::Jump
+            || self.bytes_since_render <= screenful
+            || self.grid.is_scrolled
+            || self.grid.is_alternate_mode_active()
+        {
+            return None;
+        }
+        let deadline =
+            (self.last_output_at + JUMP_QUIET).min(self.last_render_at + JUMP_MAX_DELAY);
+        (deadline > Instant::now()).then_some(deadline)
+    }
     fn title_with_bell_indicator(&self, title: String) -> String {
         if self.has_bell_notification && !self.attention_markers_enabled {
             format!("{} [!]", title)
@@ -1700,6 +1743,10 @@ impl TerminalPane {
             content_offset: Offset::default(),
             pid,
             grid,
+            output_mode: OutputMode::initial(),
+            bytes_since_render: 0,
+            last_output_at: Instant::now(),
+            last_render_at: Instant::now(),
             selectable: true,
             geom: position_and_size,
             geom_override: None,

@@ -8,6 +8,7 @@ mod mouse_handler;
 mod popup;
 mod swap_layouts;
 
+use crate::output_mode::{self, OutputMode};
 use crate::plugins::PluginId;
 use copy_command::CopyCommand;
 pub use mouse_handler::{ContextMenuRequest, MouseEffect, MouseHandler, PaneEdge, PaneResizeState};
@@ -566,6 +567,13 @@ pub trait Pane {
     fn cursor_coordinates(&self, _client_id: Option<ClientId>) -> Option<(usize, usize, bool)>;
     fn is_mid_frame(&self) -> bool {
         false
+    }
+    fn output_mode(&self) -> OutputMode {
+        OutputMode::Live
+    }
+    fn set_output_mode(&mut self, _mode: OutputMode) {}
+    fn rows_scrolled_out(&self) -> usize {
+        0
     }
     fn synchronized_render_deadline(&self) -> Option<std::time::Instant> {
         None
@@ -5227,7 +5235,15 @@ impl Tab {
         {
             // If the pane is scrolled buffer the vte events
             if terminal_output.is_scrolled() {
-                self.pending_vte_events.entry(pid).or_default().push(bytes);
+                let log = terminal_output.output_mode() == OutputMode::Log;
+                if !bytes.is_empty() {
+                    self.pending_vte_events.entry(pid).or_default().push(bytes);
+                }
+                if log {
+                    self.update_held(pid, true);
+                    return Ok(());
+                }
+                output_mode::set_held(pid, false);
                 if let Some(evs) = self.pending_vte_events.get(&pid) {
                     // Reset scroll - and process all pending events for this pane
                     if evs.len() >= MAX_PENDING_VTE_EVENTS {
@@ -5239,7 +5255,90 @@ impl Tab {
                 return Ok(());
             }
         }
+        // Whatever ended the scrolling, older output goes first.
+        self.process_pending_vte_events(pid)
+            .with_context(err_context)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
         self.process_pty_bytes(pid, bytes).with_context(err_context)
+    }
+    /// Have the program wait while a scrolled pane in log mode has plenty of output to come.
+    fn update_held(&self, pid: u32, scrolled_in_log_mode: bool) {
+        let waiting: usize = self
+            .pending_vte_events
+            .get(&pid)
+            .map_or(0, |events| events.iter().map(|bytes| bytes.len()).sum());
+        output_mode::set_held(pid, scrolled_in_log_mode && waiting >= output_mode::MAX_HELD_BYTES);
+    }
+    /// The reader scrolled down to the end of what is there. In log mode, take in a little more
+    /// output without moving the text on screen; otherwise take in all of it.
+    pub fn catch_up(&mut self, pid: u32) -> Result<()> {
+        let pane_id = PaneId::Terminal(pid);
+        let log = |tab: &Self| {
+            tab.get_pane_with_id(pane_id)
+                .is_some_and(|pane| pane.output_mode() == OutputMode::Log)
+        };
+        if !log(self) {
+            return self.process_pending_vte_events(pid);
+        }
+        loop {
+            let Some(bytes) = self.take_pending_lines(pid) else {
+                break;
+            };
+            let before = self
+                .get_pane_with_id(pane_id)
+                .map_or(0, |pane| pane.rows_scrolled_out());
+            self.process_pty_bytes(pid, bytes)?;
+            let Some(pane) = self.get_pane_with_id_mut(pane_id) else {
+                break;
+            };
+            let added = pane.rows_scrolled_out().saturating_sub(before);
+            if added > 0 {
+                pane.scroll_up(added, 1);
+            }
+            if pane.is_scrolled() {
+                break;
+            }
+        }
+        let scrolled = self
+            .get_pane_with_id(pane_id)
+            .is_some_and(|pane| pane.is_scrolled());
+        self.update_held(pid, scrolled);
+        Ok(())
+    }
+    fn take_pending_lines(&mut self, pid: u32) -> Option<VteBytes> {
+        let events = self.pending_vte_events.get_mut(&pid)?;
+        let mut taken = vec![];
+        let mut lines = 0;
+        let mut used = 0;
+        for bytes in events.iter_mut() {
+            let end = memchr::memchr_iter(b'\n', bytes)
+                .nth(output_mode::CATCH_UP_LINES - 1 - lines)
+                .map(|at| at + 1);
+            if let Some(end) = end {
+                taken.extend(bytes.drain(..end));
+                used += usize::from(bytes.is_empty());
+                break;
+            }
+            lines += memchr::memchr_iter(b'\n', bytes).count();
+            taken.append(bytes);
+            used += 1;
+        }
+        events.drain(..used);
+        (!taken.is_empty()).then_some(taken)
+    }
+    pub fn set_active_output_mode(&mut self, client_id: ClientId, mode: Option<OutputMode>) {
+        let Some(pane) = self.get_active_pane_or_floating_pane_mut(client_id) else {
+            return;
+        };
+        let mode = mode.unwrap_or_else(|| pane.output_mode().next());
+        pane.set_output_mode(mode);
+        let scrolled = pane.is_scrolled();
+        if let PaneId::Terminal(pid) = pane.pid() {
+            self.update_held(pid, scrolled && mode == OutputMode::Log);
+        }
+        self.set_force_render();
     }
     pub fn handle_plugin_bytes(
         &mut self,
@@ -5278,6 +5377,7 @@ impl Tab {
                     .context("failed to process pending vte events")?;
             }
         }
+        output_mode::set_held(pid, false);
         Ok(())
     }
     /// Deliver a forwarded host reply (or cache-fallback synthesis,
@@ -7860,7 +7960,7 @@ impl Tab {
             active_pane.scroll_down(1, client_id);
             if !active_pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = active_pane.pid() {
-                    self.process_pending_vte_events(raw_fd)
+                    self.catch_up(raw_fd)
                         .with_context(err_context)?;
                 }
             }
@@ -7894,7 +7994,7 @@ impl Tab {
                 false
             };
             if needs_flush {
-                self.process_pending_vte_events(terminal_pane_id)
+                self.catch_up(terminal_pane_id)
                     .with_context(err_context)?;
             }
         }
@@ -7929,7 +8029,7 @@ impl Tab {
             active_pane.scroll_down(scroll_rows, client_id);
             if !active_pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = active_pane.pid() {
-                    self.process_pending_vte_events(raw_fd)
+                    self.catch_up(raw_fd)
                         .with_context(err_context)?;
                 }
             }
@@ -7946,7 +8046,7 @@ impl Tab {
             terminal_pane.scroll_down(scroll_rows, fictitious_client_id);
             if !terminal_pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = terminal_pane.pid() {
-                    self.process_pending_vte_events(raw_fd).non_fatal()
+                    self.catch_up(raw_fd).non_fatal()
                 }
             }
         }
@@ -7969,7 +8069,7 @@ impl Tab {
             active_pane.scroll_down(scroll_rows, client_id);
             if !active_pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = active_pane.pid() {
-                    self.process_pending_vte_events(raw_fd)
+                    self.catch_up(raw_fd)
                         .with_context(err_context)?;
                 }
             }
@@ -9934,7 +10034,7 @@ impl Tab {
             pane.scroll_down(1, fictitious_client_id);
             if !pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = pane.pid() {
-                    self.process_pending_vte_events(raw_fd)?;
+                    self.catch_up(raw_fd)?;
                 }
             }
         }
@@ -9975,7 +10075,7 @@ impl Tab {
             pane.scroll_down(scroll_rows, fictitious_client_id);
             if !pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = pane.pid() {
-                    self.process_pending_vte_events(raw_fd)?;
+                    self.catch_up(raw_fd)?;
                 }
             }
         }
@@ -9995,7 +10095,7 @@ impl Tab {
             pane.scroll_down(scroll_rows, fictitious_client_id);
             if !pane.is_scrolled() {
                 if let PaneId::Terminal(raw_fd) = pane.pid() {
-                    self.process_pending_vte_events(raw_fd)?;
+                    self.catch_up(raw_fd)?;
                 }
             }
         }

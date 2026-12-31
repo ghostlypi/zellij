@@ -8,6 +8,7 @@ mod os_input_output_windows;
 pub mod host_query;
 pub mod os_input_output;
 pub mod output;
+pub mod output_mode;
 pub mod panes;
 pub mod tab;
 pub mod vt_parser;

@@ -997,6 +997,8 @@ pub struct Grid {
     // back where it was instead of where the previous reflow had to pull it
     cursor_pulled_back_by_reflow: Option<CursorPulledBackByReflow>,
     pub lock_renders: bool,
+    /// Rows that ever left the top of the viewport for the scrollback.
+    pub rows_scrolled_out: usize,
     render_lock_opened_at: Option<std::time::Instant>,
     pub cursor_key_mode: bool, // DECCKM - when set, cursor keys should send ANSI direction codes (eg. "OD") instead of the arrow keys (eg. "[D")
     pub bracketed_paste_mode: bool, // when set, paste instructions to the terminal should be escaped with a special sequence
@@ -1443,6 +1445,7 @@ impl Grid {
             styled_underlines,
             osc8_hyperlinks,
             lock_renders: false,
+            rows_scrolled_out: 0,
             render_lock_opened_at: None,
             supports_kitty_keyboard_protocol: false,
             explicitly_disable_kitty_keyboard_protocol,
@@ -4395,6 +4398,7 @@ impl Grid {
         }
     }
     fn transfer_rows_to_lines_above(&mut self, count: usize) {
+        self.rows_scrolled_out += count.min(self.viewport.len());
         self.invalidate_scroll_offset();
         self.kitty_settle_placements_below_the_viewport();
         let width = self.width;
