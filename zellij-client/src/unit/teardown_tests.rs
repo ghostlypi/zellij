@@ -43,7 +43,7 @@ fn run_replies(replies: &[u8]) -> (Vec<u8>, String) {
 
 #[test]
 fn a_supported_grapheme_cluster_mode_is_turned_on_once_and_off_on_exit() {
-    for replies in [vec![1u8], vec![2u8], vec![1u8, 2u8, 1u8]] {
+    for replies in [vec![2u8], vec![2u8, 1u8, 2u8]] {
         let (stdout, teardown) = run_replies(&replies);
         assert_eq!(
             stdout,
@@ -65,8 +65,8 @@ fn a_supported_grapheme_cluster_mode_is_turned_on_once_and_off_on_exit() {
 }
 
 #[test]
-fn a_permanent_or_unsupported_grapheme_cluster_mode_is_left_alone() {
-    for replies in [vec![3u8], vec![0u8], vec![4u8], vec![]] {
+fn a_grapheme_cluster_mode_already_on_permanent_or_unsupported_is_left_alone() {
+    for replies in [vec![1u8], vec![3u8], vec![0u8], vec![4u8], vec![]] {
         let (stdout, teardown) = run_replies(&replies);
         assert!(
             stdout.is_empty(),

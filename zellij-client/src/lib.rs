@@ -89,7 +89,8 @@ pub(crate) struct OuterGraphemeClusterMode {
 
 impl OuterGraphemeClusterMode {
     pub(crate) fn handle_reply(&mut self, value: u8, stdout: &mut dyn Write) {
-        if self.enabled || !matches!(value, 1 | 2) {
+        // 1: it was on before us, so it is not ours to turn off when we leave.
+        if self.enabled || value != 2 {
             return;
         }
         self.enabled = true;
