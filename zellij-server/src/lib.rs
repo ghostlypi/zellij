@@ -9,6 +9,7 @@ pub mod host_query;
 pub mod os_input_output;
 pub mod output;
 pub mod output_mode;
+pub mod pace;
 pub mod panes;
 pub mod tab;
 pub mod vt_parser;
@@ -3996,6 +3997,7 @@ pub fn start_server_impl(
 
                 let route = |stream: interprocess::local_socket::Stream,
                              #[cfg(windows)] reply_stream: interprocess::local_socket::Stream| {
+                    crate::pace::connected(&stream);
                     let os_input = os_input.clone();
                     let session_data = session_data.clone();
                     let session_state = session_state.clone();

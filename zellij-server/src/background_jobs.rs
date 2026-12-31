@@ -201,9 +201,8 @@ struct PendingRender {
 }
 
 impl PendingRender {
-    fn due(&self) -> Instant {
-        let due =
-            (self.last_request + RENDER_QUIET_PERIOD).min(self.first_request + RENDER_MAX_DELAY);
+    fn due(&self, pace: &crate::pace::Pace) -> Instant {
+        let due = (self.last_request + pace.quiet).min(self.first_request + pace.max_delay);
         match self.immediate_at {
             Some(immediate_at) => due.min(immediate_at),
             None => due,
@@ -216,6 +215,8 @@ struct RenderSchedule {
     pending: Option<PendingRender>,
     deferred_at: Option<Instant>,
     exiting: bool,
+    pace: crate::pace::Pace,
+    last_render: Option<Instant>,
 }
 
 impl RenderSchedule {
@@ -264,8 +265,16 @@ impl RenderSchedule {
         if self.exiting {
             return RenderStep::Exit;
         }
-        let normal_due = self.pending.map(|pending| pending.due());
+        let normal_due = self.pending.map(|pending| pending.due(&self.pace));
         let next_due = normal_due.into_iter().chain(self.deferred_at).min();
+        // Too soon after the last one: later, with whatever else has come by then.
+        let earliest = self
+            .last_render
+            .map(|last| last + self.pace.gap)
+            .filter(|earliest| *earliest > now);
+        if let (Some(_), Some(earliest)) = (next_due, earliest) {
+            return RenderStep::WaitFor(earliest - now);
+        }
         match next_due {
             None => RenderStep::Idle,
             Some(deadline) if deadline > now => RenderStep::WaitFor(deadline - now),
@@ -276,6 +285,7 @@ impl RenderSchedule {
                 if self.deferred_at.is_some_and(|due| due <= now) {
                     self.deferred_at = None;
                 }
+                self.last_render = Some(now);
                 RenderStep::Render
             },
         }
@@ -303,7 +313,9 @@ fn spawn_render_scheduler(senders: crate::thread_bus::ThreadSenders) -> SharedRe
             let (lock, wake) = &*schedule;
             let mut state = lock.lock().unwrap();
             loop {
-                match state.step(Instant::now()) {
+                let now = Instant::now();
+                state.pace = crate::pace::current(now);
+                match state.step(now) {
                     RenderStep::Exit => break,
                     RenderStep::Idle => {
                         state = wake.wait(state).unwrap();
@@ -1713,6 +1725,23 @@ mod render_schedule_tests {
         }
         assert_eq!(schedule.step(start + RENDER_MAX_DELAY), RenderStep::Render);
         assert!(schedule.request(now));
+    }
+
+    #[test]
+    fn a_frame_rate_keeps_renders_apart_and_loses_none() {
+        let start = Instant::now();
+        let mut schedule = RenderSchedule::default();
+        schedule.pace.gap = Duration::from_millis(33);
+        schedule.request_now(start);
+        assert_eq!(schedule.step(start), RenderStep::Render);
+        let later = start + Duration::from_millis(10);
+        schedule.request_now(later);
+        assert_eq!(
+            schedule.step(later),
+            RenderStep::WaitFor(Duration::from_millis(23))
+        );
+        assert_eq!(schedule.step(start + schedule.pace.gap), RenderStep::Render);
+        assert_eq!(schedule.step(start + schedule.pace.gap), RenderStep::Idle);
     }
 
     #[test]
