@@ -1,0 +1,39 @@
+# Every check of our changes to Zellij on JitHub's runner, for every push and pull request.
+name: Checks
+on:
+  push:
+    branches: [rutty]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: docker
+    container:
+      image: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 120
+    env:
+      JITHUB_URL: http://host.containers.internal:8093
+      LANG: C.UTF-8
+    steps:
+      - name: Install what it needs
+        run: dnf -y -q install --setopt=install_weak_deps=False git gcc gcc-c++ make cmake perl-core rustup
+      - name: Check out our changes to Zellij
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf '%s' "${GITHUB_REPOSITORY%%/*}:$TOKEN" | base64 -w0)
+          git config --global "http.$JITHUB_URL/.extraHeader" "Authorization: Basic $auth"
+          git clone --quiet "$JITHUB_URL/$GITHUB_REPOSITORY.git" src
+          git -C src fetch --quiet origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+          git config --global --unset-all "http.$JITHUB_URL/.extraHeader"
+      - name: Install Rust
+        run: rustup-init -y --profile minimal
+      - name: Check
+        working-directory: src
+        run: |
+          . "$HOME/.cargo/env"
+          nice cargo test --release --locked -p zellij -p zellij-server -p zellij-utils --lib
