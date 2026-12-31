@@ -1739,6 +1739,10 @@ impl FloatingPanes {
         if click_position == &previous_position {
             return false;
         }
+        let position_of = |panes: &BTreeMap<PaneId, Box<dyn Pane>>| {
+            panes.get(&pane_id).map(|p| (p.x() as isize, p.y() as isize))
+        };
+        let pane_was_at = position_of(&self.panes);
         let move_x_by = click_position.column() as isize - previous_position.column() as isize;
         let move_y_by = click_position.line() as isize - previous_position.line() as isize;
         let mut floating_pane_grid = FloatingPaneGrid::new(
@@ -1750,7 +1754,16 @@ impl FloatingPanes {
         floating_pane_grid
             .move_pane_by(pane_id, move_x_by, move_y_by)
             .non_fatal();
-        self.set_pane_being_moved_with_mouse(pane_id, *click_position);
+        // The pane stops at the edges of the viewport while the mouse carries on. Only count
+        // the distance it really moved, so that it stays under the point where it was grabbed.
+        let grabbed_at = match (pane_was_at, position_of(&self.panes)) {
+            (Some((old_x, old_y)), Some((new_x, new_y))) => Position::new(
+                (previous_position.line() as isize + new_y - old_y) as i32,
+                (previous_position.column() as isize + new_x - old_x).max(0) as u16,
+            ),
+            _ => *click_position,
+        };
+        self.set_pane_being_moved_with_mouse(pane_id, grabbed_at);
         self.set_force_render();
         true
     }
